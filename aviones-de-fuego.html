@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Aviones de Fuego — MR</title>
+<style>
+  :root{
+    --ink:#1c1814; --paper:#f5efe2; --ember:#ff7a1a; --char:#3a2c22;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;overflow:hidden;background:var(--ink);
+    font-family:"Segoe UI",system-ui,sans-serif;color:var(--paper)}
+  canvas{display:block}
+  #overlay{
+    position:fixed;inset:0;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:18px;text-align:center;
+    background:radial-gradient(ellipse at 50% 30%, #2a221a 0%, #16120e 70%);
+    z-index:10;padding:24px;
+  }
+  #overlay h1{
+    font-size:clamp(28px,6vw,52px);letter-spacing:.04em;font-weight:300;
+  }
+  #overlay h1 b{color:var(--ember);font-weight:700}
+  #overlay p{max-width:520px;line-height:1.5;opacity:.85;font-size:15px}
+  #enterBtn{
+    margin-top:8px;padding:14px 34px;font-size:17px;border-radius:999px;
+    border:1px solid var(--ember);background:transparent;color:var(--ember);
+    cursor:pointer;transition:all .2s;letter-spacing:.06em;
+  }
+  #enterBtn:hover{background:var(--ember);color:var(--ink)}
+  #enterBtn:disabled{opacity:.4;border-color:#777;color:#999;cursor:default}
+  #enterBtn:focus-visible{outline:2px solid var(--paper);outline-offset:3px}
+  #status{font-size:13px;opacity:.6;min-height:18px}
+  .plane-icon{font-size:42px;animation:float 3s ease-in-out infinite}
+  @keyframes float{0%,100%{transform:translateY(0) rotate(-8deg)}50%{transform:translateY(-10px) rotate(4deg)}}
+  @media (prefers-reduced-motion: reduce){.plane-icon{animation:none}}
+  #hint{position:fixed;left:12px;bottom:10px;font-size:12px;opacity:.45;z-index:5;display:none}
+</style>
+</head>
+<body>
+<div id="overlay">
+  <div class="plane-icon">🛩️</div>
+  <h1>Aviones de <b>Fuego</b></h1>
+  <p><b>Realidad mixta (Quest 3):</b> los aviones de papel vienen hacia ti en oleadas.
+  Junta las manos con una <b>palmada</b> para lanzar una bola de fuego.
+  Si impacta, el avión se enciende, arde y desaparece. Tienes 5 vidas.</p>
+  <p style="font-size:13px;opacity:.6">Requiere HTTPS y seguimiento de manos activado.
+  Sin visor, abajo tienes un modo de prueba: clic = bola de fuego.</p>
+  <button id="enterBtn">ENTRAR EN REALIDAD MIXTA</button>
+  <button id="previewBtn" style="background:none;border:none;color:#bdb3a4;text-decoration:underline;cursor:pointer;font-size:14px">o probar en pantalla (sin visor)</button>
+  <div id="status"></div>
+</div>
+<div id="hint">clic = bola de fuego · modo prueba</div>
+
+<script type="module">
+import * as THREE from 'https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js';
+
+/* ============================================================
+   ESCENA BÁSICA
+============================================================ */
+const renderer = new THREE.WebGLRenderer({antialias:true, alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const scene  = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.05, 60);
+camera.position.set(0,1.6,0);
+scene.add(camera); // necesario para el HUD anclado a la cámara
+
+scene.add(new THREE.HemisphereLight(0xfff4e0, 0x443322, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+sun.position.set(1,3,2);
+scene.add(sun);
+
+addEventListener('resize', ()=>{
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+/* ============================================================
+   AUDIO (sintetizado, sin ficheros)
+============================================================ */
+let actx = null;
+function audioInit(){ if(!actx) actx = new (window.AudioContext||window.webkitAudioContext)(); }
+function whoosh(){
+  if(!actx) return;
+  const t = actx.currentTime;
+  const buf = actx.createBuffer(1, actx.sampleRate*0.4, actx.sampleRate);
+  const d = buf.getChannelData(0);
+  for(let i=0;i<d.length;i++) d[i] = (Math.random()*2-1)*(1-i/d.length);
+  const src = actx.createBufferSource(); src.buffer = buf;
+  const f = actx.createBiquadFilter(); f.type='bandpass';
+  f.frequency.setValueAtTime(400,t); f.frequency.exponentialRampToValueAtTime(2200,t+0.3);
+  const g = actx.createGain(); g.gain.setValueAtTime(0.5,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.4);
+  src.connect(f).connect(g).connect(actx.destination); src.start();
+}
+function foom(){
+  if(!actx) return;
+  const t = actx.currentTime;
+  const o = actx.createOscillator(); o.type='sawtooth';
+  o.frequency.setValueAtTime(160,t); o.frequency.exponentialRampToValueAtTime(40,t+0.5);
+  const g = actx.createGain(); g.gain.setValueAtTime(0.45,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.6);
+  const buf = actx.createBuffer(1, actx.sampleRate*0.5, actx.sampleRate);
+  const d = buf.getChannelData(0);
+  for(let i=0;i<d.length;i++) d[i]=(Math.random()*2-1)*Math.pow(1-i/d.length,2);
+  const n = actx.createBufferSource(); n.buffer=buf;
+  const nf = actx.createBiquadFilter(); nf.type='lowpass'; nf.frequency.value=900;
+  const ng = actx.createGain(); ng.gain.setValueAtTime(0.4,t); ng.gain.exponentialRampToValueAtTime(0.001,t+0.5);
+  o.connect(g).connect(actx.destination);
+  n.connect(nf).connect(ng).connect(actx.destination);
+  o.start(); o.stop(t+0.6); n.start();
+}
+function ouch(){
+  if(!actx) return;
+  const t = actx.currentTime;
+  const o = actx.createOscillator(); o.type='square';
+  o.frequency.setValueAtTime(220,t); o.frequency.exponentialRampToValueAtTime(70,t+0.25);
+  const g = actx.createGain(); g.gain.setValueAtTime(0.3,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.3);
+  o.connect(g).connect(actx.destination); o.start(); o.stop(t+0.3);
+}
+
+/* ============================================================
+   HUD (canvas anclado a la cámara)
+============================================================ */
+const hudCanvas = document.createElement('canvas');
+hudCanvas.width = 1024; hudCanvas.height = 256;
+const hudCtx = hudCanvas.getContext('2d');
+const hudTex = new THREE.CanvasTexture(hudCanvas);
+const hudMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(0.62, 0.155),
+  new THREE.MeshBasicMaterial({map:hudTex, transparent:true, depthTest:false})
+);
+hudMesh.position.set(0, 0.30, -0.9);
+hudMesh.renderOrder = 999;
+camera.add(hudMesh);
+
+let hudMsg = '', hudMsgUntil = 0;
+function setMsg(txt, secs=2.5){ hudMsg = txt; hudMsgUntil = performance.now()/1000 + secs; drawHUD(); }
+function drawHUD(){
+  const c = hudCtx;
+  c.clearRect(0,0,1024,256);
+  c.textAlign='center'; c.textBaseline='middle';
+  // marcadores
+  c.font='bold 56px "Segoe UI", sans-serif';
+  c.fillStyle='#ffd9a0';
+  c.shadowColor='rgba(0,0,0,0.7)'; c.shadowBlur=10;
+  c.fillText(`PUNTOS ${G.score}`, 230, 60);
+  c.fillText(`OLEADA ${G.wave}`, 790, 60);
+  c.fillStyle='#ff5a3c';
+  c.fillText('♥'.repeat(Math.max(0,G.lives)) + '·'.repeat(Math.max(0,5-G.lives)), 512, 60);
+  // mensaje central
+  if(hudMsg && performance.now()/1000 < hudMsgUntil){
+    c.font='bold 72px "Segoe UI", sans-serif';
+    c.fillStyle='#ffffff';
+    c.fillText(hudMsg, 512, 175);
+  }
+  hudTex.needsUpdate = true;
+}
+
+/* ============================================================
+   GEOMETRÍA DEL AVIÓN DE PAPEL (dardo clásico, morro hacia +Z)
+============================================================ */
+function paperPlaneGeometry(){
+  const N=[0,0,0.18], T=[0,0.02,-0.13], K=[0,-0.055,-0.13];
+  const L=[-0.135,0.05,-0.13], R=[0.135,0.05,-0.13];
+  const verts = new Float32Array([
+    ...N,...K,...T,   // quilla / cuerpo
+    ...N,...T,...L,   // ala izquierda
+    ...N,...R,...T,   // ala derecha
+  ]);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(verts,3));
+  g.computeVertexNormals();
+  return g;
+}
+const planeGeo = paperPlaneGeometry();
+
+/* ============================================================
+   ESTADO DEL JUEGO
+============================================================ */
+const G = {
+  state:'idle',          // idle | playing | gameover
+  score:0, wave:0, lives:5,
+  planes:[], fireballs:[], particles:[],
+  toSpawn:0, spawnTimer:0, waveGap:0,
+};
+
+const tmpV1 = new THREE.Vector3(), tmpV2 = new THREE.Vector3(), tmpV3 = new THREE.Vector3();
+const headPos = new THREE.Vector3(0,1.6,0);
+
+/* ---------- aviones ---------- */
+function spawnPlane(){
+  const mat = new THREE.MeshStandardMaterial({
+    color:0xf5efe2, roughness:0.85, metalness:0,
+    flatShading:true, side:THREE.DoubleSide,
+    emissive:0x000000, transparent:true, opacity:1
+  });
+  const m = new THREE.Mesh(planeGeo, mat);
+  const ang = Math.random()*Math.PI*2;
+  const dist = 6 + Math.random()*2.5;
+  m.position.set(
+    headPos.x + Math.cos(ang)*dist,
+    headPos.y + (Math.random()*1.6 - 0.5),
+    headPos.z + Math.sin(ang)*dist
+  );
+  m.userData = {
+    state:'fly',
+    speed: 1.0 + G.wave*0.14 + Math.random()*0.3,
+    wobblePhase: Math.random()*Math.PI*2,
+    wobbleAmp: 0.25 + Math.random()*0.35,
+    burnT:0, spin:new THREE.Vector3(), vy:0,
+  };
+  scene.add(m);
+  G.planes.push(m);
+}
+
+function igniteWave(){
+  G.wave++;
+  G.toSpawn = 2 + G.wave;
+  G.spawnTimer = 0.3;
+  setMsg(`OLEADA ${G.wave}`, 2);
+  drawHUD();
+}
+
+/* ---------- bolas de fuego ---------- */
+const fireGeo  = new THREE.SphereGeometry(0.06, 12, 10);
+const glowGeo  = new THREE.SphereGeometry(0.11, 12, 10);
+function spawnFireball(origin, dir){
+  const group = new THREE.Group();
+  const core = new THREE.Mesh(fireGeo, new THREE.MeshBasicMaterial({color:0xffd060}));
+  const glow = new THREE.Mesh(glowGeo, new THREE.MeshBasicMaterial({
+    color:0xff5a1a, transparent:true, opacity:0.45, blending:THREE.AdditiveBlending, depthWrite:false
+  }));
+  group.add(core, glow);
+  const light = new THREE.PointLight(0xff7a1a, 4, 3);
+  group.add(light);
+  group.position.copy(origin);
+  group.userData = {vel: dir.clone().multiplyScalar(6.5), life:2.5, trail:0};
+  scene.add(group);
+  G.fireballs.push(group);
+  whoosh();
+}
+
+/* ---------- partículas (pool compartido) ---------- */
+const partGeo = new THREE.SphereGeometry(0.02, 6, 5);
+const partPool = [];
+function spawnParticle(pos, vel, color, life, size=1){
+  let p = partPool.pop();
+  if(!p){
+    p = new THREE.Mesh(partGeo, new THREE.MeshBasicMaterial({
+      transparent:true, blending:THREE.AdditiveBlending, depthWrite:false
+    }));
+  }
+  p.material.color.setHex(color);
+  p.material.opacity = 0.9;
+  p.position.copy(pos);
+  p.scale.setScalar(size);
+  p.userData = {vel:vel.clone(), life, maxLife:life, baseSize:size};
+  scene.add(p);
+  G.particles.push(p);
+}
+
+/* ============================================================
+   PALMADA → FUEGO
+============================================================ */
+let hand1, hand2;
+let prevPalmDist = null, clapCooldown = 0;
+
+function getPalm(hand, out){
+  if(!hand || !hand.joints) return null;
+  const j = hand.joints['middle-finger-metacarpal'] || hand.joints['wrist'];
+  if(!j) return null;
+  return out.setFromMatrixPosition(j.matrixWorld);
+}
+
+function checkClap(dt){
+  clapCooldown = Math.max(0, clapCooldown - dt);
+  const p1 = getPalm(hand1, tmpV1);
+  const p2 = getPalm(hand2, tmpV2);
+  if(!p1 || !p2){ prevPalmDist = null; return; }
+  const d = p1.distanceTo(p2);
+  if(prevPalmDist !== null && clapCooldown === 0){
+    const closingSpeed = (prevPalmDist - d)/dt; // m/s acercándose
+    if(d < 0.13 && closingSpeed > 0.9){
+      clapCooldown = 0.55;
+      onClap(tmpV3.addVectors(p1,p2).multiplyScalar(0.5));
+    }
+  }
+  prevPalmDist = d;
+}
+
+function onClap(midpoint){
+  audioInit();
+  if(G.state === 'idle' || G.state === 'gameover'){ startGame(); return; }
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  spawnFireball(midpoint, dir);
+  // chispas de la palmada
+  for(let i=0;i<8;i++){
+    spawnParticle(midpoint,
+      new THREE.Vector3((Math.random()-0.5),(Math.random()-0.5),(Math.random()-0.5)).multiplyScalar(1.5),
+      0xffc060, 0.35, 0.7);
+  }
+}
+
+function startGame(){
+  for(const p of G.planes) scene.remove(p);
+  G.planes.length = 0;
+  G.score = 0; G.wave = 0; G.lives = 5;
+  G.state = 'playing';
+  G.waveGap = 0;
+  igniteWave();
+}
+
+/* ============================================================
+   ACTUALIZACIÓN POR FRAME
+============================================================ */
+function update(dt, t){
+  // posición de la cabeza
+  camera.getWorldPosition(headPos);
+
+  if(renderer.xr.isPresenting) checkClap(dt);
+
+  /* --- generación de oleadas --- */
+  if(G.state === 'playing'){
+    if(G.toSpawn > 0){
+      G.spawnTimer -= dt;
+      if(G.spawnTimer <= 0){
+        spawnPlane();
+        G.toSpawn--;
+        G.spawnTimer = Math.max(0.5, 1.4 - G.wave*0.08);
+      }
+    } else if(G.planes.length === 0){
+      G.waveGap += dt;
+      if(G.waveGap > 2.5){ G.waveGap = 0; igniteWave(); }
+    }
+  }
+
+  /* --- aviones --- */
+  for(let i=G.planes.length-1; i>=0; i--){
+    const m = G.planes[i], u = m.userData;
+    if(u.state === 'fly'){
+      // dirección hacia el jugador + balanceo lateral
+      tmpV1.subVectors(headPos, m.position);
+      const distToHead = tmpV1.length();
+      tmpV1.normalize();
+      tmpV2.crossVectors(tmpV1, camera.up).normalize(); // lateral
+      const wobble = Math.sin(t*2.2 + u.wobblePhase) * u.wobbleAmp;
+      tmpV3.copy(tmpV1).addScaledVector(tmpV2, wobble*0.35).normalize();
+      m.position.addScaledVector(tmpV3, u.speed*dt);
+      m.lookAt(headPos);
+      m.rotateZ(wobble*0.6); // alabeo al virar
+
+      if(distToHead < 0.45){
+        // te alcanza
+        G.lives--;
+        ouch();
+        setMsg('¡TE HA DADO!', 1.2);
+        for(let k=0;k<10;k++)
+          spawnParticle(m.position,
+            new THREE.Vector3((Math.random()-0.5),(Math.random()-0.5),(Math.random()-0.5)).multiplyScalar(2),
+            0xffffff, 0.5, 1);
+        scene.remove(m); G.planes.splice(i,1);
+        drawHUD();
+        if(G.lives <= 0){
+          G.state = 'gameover';
+          setMsg(`FIN · ${G.score} PTS · PALMADA = otra vez`, 6);
+          for(const p of G.planes) scene.remove(p);
+          G.planes.length = 0;
+        }
+        continue;
+      }
+    }
+    else if(u.state === 'burn'){
+      u.burnT += dt;
+      // carbonizado progresivo
+      const k = Math.min(1, u.burnT/1.2);
+      m.material.color.setRGB(0.96-0.8*k, 0.92-0.8*k, 0.86-0.78*k);
+      m.material.emissive.setHex(0xff6010);
+      m.material.emissiveIntensity = (1-k)*1.6*(0.7+0.3*Math.sin(t*30));
+      // cae dando tumbos
+      u.vy -= 2.2*dt;
+      m.position.y += u.vy*dt;
+      m.rotation.x += u.spin.x*dt;
+      m.rotation.y += u.spin.y*dt;
+      m.rotation.z += u.spin.z*dt;
+      // llamas
+      if(Math.random() < 0.6)
+        spawnParticle(m.position,
+          new THREE.Vector3((Math.random()-0.5)*0.3, 0.8+Math.random()*0.6, (Math.random()-0.5)*0.3),
+          Math.random()<0.5?0xff6a10:0xffc040, 0.6, 1.3);
+      if(Math.random() < 0.3) // humo
+        spawnParticle(m.position,
+          new THREE.Vector3((Math.random()-0.5)*0.2, 0.5, (Math.random()-0.5)*0.2),
+          0x555555, 1.0, 1.6);
+      // se consume
+      if(u.burnT > 1.0){
+        const s = Math.max(0.001, 1-(u.burnT-1.0)/0.8);
+        m.scale.setScalar(s);
+        m.material.opacity = s;
+      }
+      if(u.burnT > 1.8){
+        scene.remove(m);
+        m.material.dispose();
+        G.planes.splice(i,1);
+      }
+    }
+  }
+
+  /* --- bolas de fuego --- */
+  for(let i=G.fireballs.length-1; i>=0; i--){
+    const f = G.fireballs[i], u = f.userData;
+    u.life -= dt;
+    f.position.addScaledVector(u.vel, dt);
+    const flick = 1 + Math.sin(t*40 + i)*0.15;
+    f.scale.setScalar(flick);
+    // estela
+    u.trail -= dt;
+    if(u.trail <= 0){
+      u.trail = 0.035;
+      spawnParticle(f.position,
+        new THREE.Vector3((Math.random()-0.5)*0.3,(Math.random()-0.5)*0.3,(Math.random()-0.5)*0.3),
+        Math.random()<0.5?0xff7a1a:0xffd060, 0.45, 1);
+    }
+    // colisión con aviones
+    let hit = false;
+    for(const m of G.planes){
+      if(m.userData.state !== 'fly') continue;
+      if(f.position.distanceTo(m.position) < 0.32){
+        hit = true;
+        m.userData.state = 'burn';
+        m.userData.spin.set((Math.random()-0.5)*6,(Math.random()-0.5)*6,(Math.random()-0.5)*6);
+        G.score += 10;
+        foom();
+        drawHUD();
+        for(let k=0;k<14;k++)
+          spawnParticle(m.position,
+            new THREE.Vector3((Math.random()-0.5),(Math.random()-0.3),(Math.random()-0.5)).multiplyScalar(2.5),
+            Math.random()<0.6?0xff6a10:0xffe080, 0.6, 1.4);
+        break;
+      }
+    }
+    if(hit || u.life <= 0){
+      scene.remove(f);
+      f.children.forEach(c=>{ if(c.material) c.material.dispose(); });
+      G.fireballs.splice(i,1);
+    }
+  }
+
+  /* --- partículas --- */
+  for(let i=G.particles.length-1; i>=0; i--){
+    const p = G.particles[i], u = p.userData;
+    u.life -= dt;
+    if(u.life <= 0){
+      scene.remove(p);
+      G.particles.splice(i,1);
+      if(partPool.length < 80) partPool.push(p);
+      continue;
+    }
+    p.position.addScaledVector(u.vel, dt);
+    u.vel.y += 0.4*dt; // las llamas suben
+    const k = u.life/u.maxLife;
+    p.material.opacity = 0.9*k;
+    p.scale.setScalar(u.baseSize*(0.4+0.6*k));
+  }
+
+  // refrescar HUD cuando expira un mensaje
+  if(hudMsg && performance.now()/1000 > hudMsgUntil){ hudMsg=''; drawHUD(); }
+}
+
+let lastT = 0;
+renderer.setAnimationLoop((time)=>{
+  const t = time/1000;
+  const dt = Math.min(0.05, t-lastT || 0.016);
+  lastT = t;
+  update(dt, t);
+  renderer.render(scene, camera);
+});
+
+/* ============================================================
+   ENTRADA EN XR / MODO PRUEBA
+============================================================ */
+const overlay = document.getElementById('overlay');
+const enterBtn = document.getElementById('enterBtn');
+const statusEl = document.getElementById('status');
+
+async function checkSupport(){
+  if(!navigator.xr){ enterBtn.disabled = true; statusEl.textContent = 'WebXR no disponible en este navegador.'; return; }
+  const ok = await navigator.xr.isSessionSupported('immersive-ar').catch(()=>false);
+  if(!ok){ enterBtn.disabled = true; statusEl.textContent = 'Realidad mixta (immersive-ar) no soportada aquí.'; }
+}
+checkSupport();
+
+enterBtn.addEventListener('click', async ()=>{
+  audioInit();
+  try{
+    const session = await navigator.xr.requestSession('immersive-ar', {
+      requiredFeatures:['hand-tracking'],
+      optionalFeatures:['local-floor','bounded-floor']
+    });
+    renderer.xr.setReferenceSpaceType('local-floor');
+    await renderer.xr.setSession(session);
+    hand1 = renderer.xr.getHand(0);
+    hand2 = renderer.xr.getHand(1);
+    scene.add(hand1, hand2);
+    overlay.style.display = 'none';
+    G.state = 'idle';
+    drawHUD();
+    setMsg('PALMADA para empezar', 6);
+    session.addEventListener('end', ()=>{
+      overlay.style.display = 'flex';
+      G.state = 'idle';
+    });
+  }catch(err){
+    statusEl.textContent = 'No se pudo iniciar la sesión XR: ' + err.message;
+  }
+});
+
+/* --- modo prueba en pantalla (sin visor) --- */
+document.getElementById('previewBtn').addEventListener('click', ()=>{
+  audioInit();
+  overlay.style.display = 'none';
+  document.getElementById('hint').style.display = 'block';
+  scene.background = new THREE.Color(0x16120e);
+  const grid = new THREE.GridHelper(20, 20, 0x4a3c2c, 0x2c241a);
+  scene.add(grid);
+  startGame();
+  // mirar con el ratón
+  let yaw = 0, pitch = 0;
+  addEventListener('mousemove', e=>{
+    if(overlay.style.display !== 'none') return;
+    yaw   = -(e.clientX/innerWidth - 0.5) * Math.PI * 1.6;
+    pitch = -(e.clientY/innerHeight - 0.5) * Math.PI * 0.8;
+    camera.rotation.set(pitch, yaw, 0, 'YXZ');
+  });
+  addEventListener('click', ()=>{
+    if(overlay.style.display !== 'none') return;
+    const dir = new THREE.Vector3();
+    camera.getWorldDirection(dir);
+    const origin = camera.position.clone().addScaledVector(dir, 0.3).add(new THREE.Vector3(0,-0.15,0));
+    spawnFireball(origin, dir);
+  });
+});
+</script>
+</body>
+</html>
